@@ -65,7 +65,7 @@ So the build must show a clean, data-driven, event-driven UI system that is easy
 | Where sort, filter and selection live | A: inside the inventory system; B: in a separate browser state layer | **B: `BrowserState`** | The inventory owns data only. UI state is kept apart. Two screens can show different views of the same data. |
 | Data source | JSON only; ScriptableObjects only; JSON + SO config; SO catalogue + JSON ownership | **SO catalogue + JSON ownership** | Definitions (what a player is) live in the SO with direct sprite links. Ownership (what you have) lives in JSON, changes at runtime, and is the save file. |
 | When the detail panel opens | Follows the selection; opens on Enter | **Opens on Enter** | The grid slides when the panel opens. If the panel opened on the first arrow press, the grid would move under the user while they navigate. |
-| Filter UI | Cascade menu; dropdowns; toggle chips | **Dropdowns** | Native keyboard support in uGUI. The cascade menu cost about 45 minutes of custom work. |
+| Sort and filter UI | Cascade menu; dropdowns; two toggles | **Two toggles** (owner decision, 2026-12-05) | One sort toggle (rating high→low / low→high) and one filter toggle (rating ≥ 50 on/off). Smallest UI that still shows event-driven sort and filter. Removes the dropdown layer from the Esc back stack. |
 | Canvas Scaler match | Match Width; Match Height | **Match Height** | Match Width keeps the canvas 1920 units wide, so the column count never changes. Match Height lets wider screens show more columns. |
 | Slide animation | Animator on anchors; Animator on anchored position; code tween; Timeline | **Animator on anchors** | Anchors are fractions, so the clips stay correct at every width. Position values would break with Match Height. Covers the brief's Animator requirement. A code tween skips the Animator; Timeline is too much for two states. |
 | Selection shader | Change a shared material; one material copy per card; per-card value in vertex colour; one highlight object | **Overlay per card, vertex colour** (owner decision) | Only the selected card's overlay is active, so at most one extra draw. The rarity colour rides in vertex colour, so all overlays share one material. |
@@ -83,19 +83,19 @@ So the build must show a clean, data-driven, event-driven UI system that is easy
                 │ ItemsAdded / ItemsRemoved / ItemsLoaded
                 ▼
  ┌─────────────────────────────────────┐
- │ BrowserState      (plain C#)        │  query (sort + filters), visible list,
- │                                     │  selected instanceId, "new" set
+ │ BrowserState      (plain C#)        │  query (sort direction + filter on/off),
+ │                                     │  visible list, selected instanceId
  └──────────────┬──────────────────────┘
                 │ ViewChanged / SelectionChanged / QueryChanged
                 ▼
- Views (MonoBehaviours): HeaderView, SortDropdownView, RarityDropdownView,
- RatingDropdownView, GridView + CardView, DetailPanelView
+ Views (MonoBehaviours): HeaderView, SortToggleView, FilterToggleView,
+ GridView + CardView, DetailPanelView, EmptyStateView
                 │
-                │ commands: SetSort / SetRarityFilter / SetRatingFilter / Select
+                │ commands: SetSortDescending / SetRatingFilter / Select
                 └────────────────────────► BrowserState
 
- ScreenState (plain C#): back stack (DropdownOpen → PanelOpen → Browse),
- drives the BrowserLayout Animator.
+ ScreenState (plain C#): panel open or closed (Esc closes it),
+ drives the BrowserLayout Animator through BrowserLayoutView.
 
  Bootstrap (one MonoBehaviour): creates every object above and wires them.
 ```
@@ -113,23 +113,24 @@ So the build must show a clean, data-driven, event-driven UI system that is easy
 | Component | Kind | Responsibility |
 |---|---|---|
 | `PlayerDatabase` | ScriptableObject | All player definitions. Lookup by `playerId`. |
-| `BrowserConfig` | ScriptableObject | Rarity list (name, order, colour), rating thresholds, starter squad (`TextAsset`), card spacing. Card size comes from the card prefab itself. |
+| `BrowserConfig` | ScriptableObject | Rarity list (name, order, colour), rating filter threshold (50), starter squad (`TextAsset`), card spacing. Card size comes from the card prefab itself. |
 | `IOwnedStore` / `JsonOwnedStore` | Interface + class | Load and save `owned.json`. Replaceable by a server store later. |
 | `InventorySystem` | Plain C# | Holds owned players. `Add(batch)`, `Remove(batch)`. Saves after each change. Emits events. |
 | `BrowserState` | Plain C# | Applies the query, keeps selection by `instanceId`, tracks "new" items, emits events. |
-| `ScreenState` | Plain C# | Back stack for Esc. Raises `PanelOpenChanged`; `BrowserLayoutView` turns it into the Animator bool `IsMenuSlided`. |
+| `ScreenState` | Plain C# | Panel open or closed; Enter opens, Esc closes. Raises `PanelOpenChanged`; `BrowserLayoutView` turns it into the Animator bool `IsMenuSlided`. |
 | `GridView` / `CardView` | MonoBehaviour | Pooled cards. Computes columns. Sets explicit keyboard navigation. Scrolls the selected card into view. |
 | `DetailPanelView` | MonoBehaviour | Shows the selected player's details. |
 | `img_Select` (in the card prefab) | Image | Selection overlay per card; only the selected card's overlay is active. Uses the selection shader. Toggled by `CardView`. |
 | `HeaderView` | MonoBehaviour | Title and count, for example "My Players (24 of 60)". |
-| Dropdown views | MonoBehaviour | Build options from `BrowserConfig`. Send commands. Show the current query. |
+| `SortToggleView`, `FilterToggleView` | MonoBehaviour | One uGUI `Toggle` each, in `Filter_Sort`. Send commands. Show the current query (label and on/off state). |
+| `EmptyStateView` | MonoBehaviour | "No players match" with a "Show all" button (turns the filter off) when the visible list is empty. |
 | `Bootstrap` | MonoBehaviour | Composition root, on an empty `GameManager` GameObject. Creates and connects objects only; no UI logic, no singleton. |
 
 ### 5.3 Events and commands
 
 **`InventorySystem` events:** `ItemsLoaded(list)`, `ItemsAdded(batch)`, `ItemsRemoved(batch)`.
 
-**`BrowserState` commands:** `SetSort(SortKey)`, `SetRarityFilter(rarity or All)`, `SetRatingFilter(minRating or All)`, `Select(instanceId)`.
+**`BrowserState` commands:** `SetSortDescending(bool)`, `SetRatingFilter(bool)`, `Select(instanceId)`.
 
 **`BrowserState` events:** `ViewChanged(visibleList)`, `SelectionChanged(ownedPlayer or none)`, `QueryChanged(query)`.
 
@@ -159,7 +160,7 @@ Why:
 |---|---|---|
 | `playerId` | string | Stable, unique |
 | `displayName` | string | Fictional |
-| `rating` | int | 40–99 |
+| `rating` | int | 30–99 (sample data 30–97, so the ≥ 50 filter visibly hides about a quarter of the cards) |
 | `rarity` | Rarity | From `BrowserConfig` |
 | `position` | enum | Shown in the panel only. Not filtered. |
 | `nation`, `club` | string | Shown in the panel only. Fictional. |
@@ -197,19 +198,19 @@ Rarity values: Common, Rare, Epic, Legendary. **[call]** The list lives in `Brow
 
 ### 7.1 Sort
 
-| Key | Direction | Tie-break |
+Owner decision: sorting is by rating only, with one toggle for the direction.
+
+| Toggle | Order | Tie-break |
 |---|---|---|
-| Rating | High to low | Name, then `instanceId` |
-| Name | A to Z | Rating, then `instanceId` |
-| Rarity | Highest first (order from `BrowserConfig`) | Rating, then name, then `instanceId` |
+| On (default) | Rating high to low | Name A to Z, then `instanceId` |
+| Off | Rating low to high | Name A to Z, then `instanceId` |
 
 The tie-break always ends on `instanceId`, so the order is stable and the same on every run.
 
 ### 7.2 Filter
 
-- Rarity dropdown: All, then each rarity from `BrowserConfig`.
-- Rating dropdown: All, then each threshold from `BrowserConfig` (for example 70+, 80+, 90+).
-- The two filters combine with AND.
+- Owner decision: one toggle, "Rating 50+". On shows only players with rating ≥ 50; off shows all. Default: off.
+- The threshold (50) lives in `BrowserConfig`, so it can change without code.
 - The header shows the count of visible players out of all owned players.
 
 ### 7.3 Selection
@@ -217,7 +218,7 @@ The tie-break always ends on `instanceId`, so the order is stable and the same o
 - Selection is stored as `instanceId`.
 - After a sort, the same player stays selected.
 - After a filter removes the selected player, the selection moves to the item at the nearest index in the new list.
-- When the visible list is empty: no selection, show "No players match" and a "Clear filters" action that takes focus.
+- When the visible list is empty: no selection, show "No players match" and a "Show all" action (turns the filter off) that takes focus.
 - On first load: select the first visible player.
 
 ### 7.4 Runtime add and remove
@@ -255,7 +256,7 @@ Open:     [ ┌── grid ──┐   ┌─ panel ─┐ ]
 - The grid does not reflow when the panel opens or closes. `Player_List` keeps the same width in both states (only its position changes). The column count comes from the width of `Player_List`, which grows on wider screens.
 - The grid container is not a child of a Layout Group. A Layout Group would override the positions the Animator sets. Cards inside the grid may use a layout.
 - Narrow screens: with anchor fractions, 4:3 still fits two columns of cards. The overlay rule (panel lays over the grid, grid does not move) is kept only as a fallback if the aspect-ratio pass shows that one column does not fit. **[call]**
-- Header: title and count. Bar below: sort dropdown on the left, the two filter dropdowns on the right (from the owner's mockup).
+- Header: title and count. Bar below (`Filter_Sort`): two toggles, sort direction and "Rating 50+".
 
 ## 9. Input and navigation
 
@@ -263,21 +264,17 @@ Open:     [ ┌── grid ──┐   ┌─ panel ─┐ ]
 - Grid cells use explicit navigation links set by `GridView` from the column count. Automatic navigation is not used, because it breaks with pooled cards.
 - Arrow keys move the selection. The grid scrolls to keep the selected card in view.
 - Focus sync **[call]**: the EventSystem's selected object is the keyboard focus. `CardView.OnSelect` sends `Select(instanceId)` to `BrowserState`. When `BrowserState` changes the selection itself (filter fallback, first load), `GridView` sets the EventSystem selection to match. `BrowserState` does not emit `SelectionChanged` when the selection did not change, so the two sides cannot loop.
-- Up from the top row moves focus to the dropdown bar. Down from the bar returns focus to the last selected card.
+- Up from the top row moves focus to the toggle bar. Left/Right moves between the two toggles. Enter flips the focused toggle. Down from the bar returns focus to the last selected card.
 - Enter on a card opens the panel. Focus stays on the card.
 - Arrows while the panel is open still browse. The panel content updates on each move.
-- Each dropdown view pushes a `DropdownOpen` layer on `ScreenState` when its list opens, and pops it when the list closes. **[call]**
-- Esc back stack, top layer first:
-  1. An open dropdown list: close it. Stop.
-  2. The open panel: close it. Stop.
-  3. Nothing open: no action.
+- Esc: if the panel is open, close it. Otherwise, no action.
 - Debug keys: open pack, reset save. Key choice is left to the builder.
 
 ## 10. Animation
 
 - `BrowserLayout` Animator: panel and grid slide (section 8).
-- Cards: `Selectable` with the Animation transition mode (Normal, Highlighted, Selected states).
-- "New" badge: a short Animator state on the card.
+- Cards: selection shown by the `img_Select` overlay (section 11); the `Selectable` transition is None.
+- "New" badge (`Txt_New`): optional short pulse Animator.
 
 ## 11. Selection shader (after the logic works)
 
@@ -288,16 +285,15 @@ Open:     [ ┌── grid ──┐   ┌─ panel ─┐ ]
 
 ## 12. Tests (EditMode, Test Framework 1.6.0)
 
-- `BrowserState`: each sort key and its tie-break; each filter and the AND combination; selection kept after sort; selection fallback after filter; empty state; add batch keeps selection.
+- `BrowserState`: both sort directions and the tie-break; filter on/off and the threshold boundary (49 hidden, 50 shown); selection kept after sort; selection fallback after filter; empty state; add batch keeps selection.
 - `InventorySystem`: add and remove batches emit one event each; duplicate `instanceId` handling.
 - `JsonOwnedStore`: valid file; unknown `playerId` skipped; broken file falls back to the starter squad.
 
 ## 13. Stretch, in order
 
 1. Selection shader (planned, after the logic).
-2. A key to reverse the sort direction.
-3. Collection-book screen: a second `BrowserState` on `PlayerDatabase`, same views.
-4. A video in the detail panel (`com.unity.modules.video` is installed).
+2. Collection-book screen: a second `BrowserState` on `PlayerDatabase`, same views.
+3. A video in the detail panel (`com.unity.modules.video` is installed).
 
 ## 14. Suggested time budget (4 hours)
 
@@ -306,10 +302,10 @@ Open:     [ ┌── grid ──┐   ┌─ panel ─┐ ]
 | Data: SOs, sample data, JSON store with validation | 0:40 |
 | Assembly definitions, `InventorySystem`, `BrowserState`, `ScreenState` + tests | 1:00 |
 | Grid, cards, pooling, explicit navigation, scroll-to-selected | 0:50 |
-| Header, dropdowns, detail panel | 0:30 |
+| Header, two toggles, detail panel, empty state | 0:20 |
 | Layout Animator, card transitions, aspect-ratio checks | 0:30 |
 | Selection shader | 0:20 |
-| Buffer | 0:10 |
+| Buffer | 0:20 |
 
 ## 15. Interview walkthrough (35–40 minutes)
 
